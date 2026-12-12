@@ -555,20 +555,20 @@ static int32_t HQ_PostMix(int16_t *AudioOut16, int32_t SamplesToOutput)
 	int32_t SamplesTodo = (SamplesToOutput == 0) ? RealBytesToMix : SamplesToOutput;
 	for (int32_t i = 0; i < SamplesTodo; i++)
 	{
-		// left channel - 1-bit triangular dithering
-		fPrng = (float)Random32() * (0.5f / INT32_MAX); // -0.5f .. 0.5f
+		// left channel - TPDF dither
+		fPrng = (float)Random32() * (float)(1.0 / (UINT32_MAX+1.0)); // -0.5f .. 0.5f
 		fOut = fMixBuffer[MixTransferOffset++] * MixGain;
 		fOut = (fOut + fPrng) - fPrngStateL;
 		fPrngStateL = fPrng;
-		out32 = (int32_t)fOut;
+		out32 = (int32_t)roundf(fOut);
 		*AudioOut16++ = (int16_t)CLAMP(out32, INT16_MIN, INT16_MAX);
 
-		// right channel - 1-bit triangular dithering
-		fPrng = (float)Random32() * (0.5f / INT32_MAX); // -0.5f .. 0.5f
+		// right channel - TPDF dither
+		fPrng = (float)Random32() * (float)(1.0 / (UINT32_MAX+1.0)); // -0.5f .. 0.5f
 		fOut = fMixBuffer[MixTransferOffset++] * MixGain;
 		fOut = (fOut + fPrng) - fPrngStateR;
 		fPrngStateR = fPrng;
-		out32 = (int32_t)fOut;
+		out32 = (int32_t)roundf(fOut);
 		*AudioOut16++ = (int16_t)CLAMP(out32, INT16_MIN, INT16_MAX);
 	}
 
