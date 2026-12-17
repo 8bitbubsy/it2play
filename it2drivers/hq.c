@@ -149,7 +149,7 @@ static bool CreateWindowedSincKernel(void)
 	if (Driver.fSincLUT == NULL)
 		return false;
 
-	const double kaiserBeta = 10.1326; // stopband attenuation of ~100.6dB
+	const double kaiserBeta = 9.6377; // stopband attenuation of ~96.16dB
 	const double besselI0BetaMul = 1.0 / besselI0(kaiserBeta);
 
 #define KAISER_XMUL (1.0 / (SINC_WIDTH / 2))
