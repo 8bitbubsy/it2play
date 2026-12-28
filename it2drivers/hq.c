@@ -128,16 +128,16 @@ static inline double besselI0(double z)
 	return s;
 }
 
-static inline double sinc(double x)
+static inline double sinc(double x, double cutoff)
 {
 	if (x == 0.0)
 	{
-		return 1.0;
+		return cutoff;
 	}
 	else
 	{
 		x *= MY_PI;
-		return sin(x) / x;
+		return sin(cutoff * x) / x;
 	}
 }
 
@@ -145,18 +145,17 @@ static bool CreateWindowedSincKernel(void)
 {
 	double dTapBuffer[SINC_WIDTH];
 
-	Driver.fSincLUT = (float *)malloc(SINC_PHASES * SINC_WIDTH * sizeof (float));
+	Driver.fSincLUT = (float *)malloc((SINC_PHASES+1) * SINC_WIDTH * sizeof (float));
 	if (Driver.fSincLUT == NULL)
 		return false;
 
-	const double kaiserBeta = 9.6377; // stopband attenuation of ~96.16dB
-	const double besselI0BetaMul = 1.0 / besselI0(kaiserBeta);
+	const double besselI0BetaMul = 1.0 / besselI0(SINC_KAISER_BETA);
 
 #define KAISER_XMUL (1.0 / (SINC_WIDTH / 2))
 #define CENTER_TAP ((SINC_WIDTH / 2) - 1)
 
 	float *fLUTPtr = Driver.fSincLUT;
-	for (int32_t phase = 0; phase < SINC_PHASES; phase++)
+	for (int32_t phase = 0; phase <= SINC_PHASES; phase++) // <= for rounded phase look-up guard (+1 phase)
 	{
 		const double dPhase = phase * (1.0 / SINC_PHASES);
 
@@ -167,9 +166,9 @@ static bool CreateWindowedSincKernel(void)
 
 			// Kaiser-Bessel window
 			const double n = x * KAISER_XMUL;
-			const double dWindow = besselI0(kaiserBeta * sqrt(1.0 - n * n)) * besselI0BetaMul;
+			const double dWindow = besselI0(SINC_KAISER_BETA * sqrt(fmax(0.0, 1.0 - n * n))) * besselI0BetaMul;
 
-			const double dWSinc = sinc(x) * dWindow;
+			const double dWSinc = sinc(x, SINC_CUTOFF) * dWindow;
 			dTapBuffer[tap] = dWSinc;
 			dTapSum += dWSinc;
 		}

@@ -56,21 +56,25 @@ static void MixFilteredSurround16BitStereo(slaveChn_t *sc, float *fMixBufPtr, in
 	sc->fOldSamples[3] = sc->fOldSamples[2]; \
 	sc->fOldSamples[2] = fSampleR;
 
+#define GetSincLUTPointer \
+	/* Rounded phase look-up. LUT has one extra phase for this. */ \
+	t = (float *)Driver.fSincLUT + (((((uint32_t)sc->Frac64 >> (SINC_FSHIFT-1))+1)>>1) << SINC_WIDTH_BITS);
+
 #define Get8BitWaveForm \
-	t = (float *)Driver.fSincLUT + (((uint32_t)sc->Frac64 >> SINC_FSHIFT) & SINC_FMASK); \
+	GetSincLUTPointer \
 	SincInterpolation(fSample, smp, t, 128.0f); \
 
 #define Get16BitWaveForm \
-	t = (float *)Driver.fSincLUT + (((uint32_t)sc->Frac64 >> SINC_FSHIFT) & SINC_FMASK); \
+	GetSincLUTPointer \
 	SincInterpolation(fSample, smp, t, 32768.0f); \
 
 #define Get8BitStereoWaveForm \
-	t = (float *)Driver.fSincLUT + (((uint32_t)sc->Frac64 >> SINC_FSHIFT) & SINC_FMASK); \
+	GetSincLUTPointer \
 	SincInterpolation(fSample,  smp,  t, 128.0f); \
 	SincInterpolation(fSampleR, smpR, t, 128.0f);
 
 #define Get16BitStereoWaveForm \
-	t = (float *)Driver.fSincLUT + (((uint32_t)sc->Frac64 >> SINC_FSHIFT) & SINC_FMASK); \
+	GetSincLUTPointer \
 	SincInterpolation(fSample,  smp,  t, 32768.0f); \
 	SincInterpolation(fSampleR, smpR, t, 32768.0f);
 
