@@ -36,7 +36,7 @@ static uint16_t MixVolume;
 static int32_t RealBytesToMix, BytesToMix, MixTransferRemaining, MixTransferOffset, FreqMulVal;
 static uint32_t BytesToMixFractional, CurrentFractional, RandSeed;
 static uint32_t SamplesPerTickInt[(MAX_BPM-MIN_BPM)+1], SamplesPerTickFrac[(MAX_BPM-MIN_BPM)+1];
-static float MixGain = 32768.0f, *fMixBuffer, fLastClickRemovalLeft, fLastClickRemovalRight, fPrngStateL, fPrngStateR;
+static float MixGain = 32768.0f, *fMixBuffer, fLastClickRemovalLeft, fLastClickRemovalRight, fLastPrngL, fLastPrngR;
 
 void setHQDriverMixGain(void)
 {
@@ -534,16 +534,16 @@ static void HQ_ResetMixer(void)
 	CurrentFractional = 0;
 	RandSeed = 0x12345000;
 	fLastClickRemovalLeft = fLastClickRemovalRight = 0.0f;
-	fPrngStateL = fPrngStateR = 0.0f;
+	fLastPrngL = fLastPrngR = 0.0f;
 }
 
-static inline int32_t Random32(void)
+static inline float GetRPDFNoise(void) // -0.5f .. 0.5f
 {
 	// LCG 32-bit random
 	RandSeed *= 134775813;
 	RandSeed++;
 
-	return (int32_t)RandSeed;
+	return (float)(int32_t)RandSeed * (float)(1.0 / (UINT32_MAX+1.0));
 }
 
 static int32_t HQ_PostMix(int16_t *AudioOut16, int32_t SamplesToOutput)
@@ -555,18 +555,18 @@ static int32_t HQ_PostMix(int16_t *AudioOut16, int32_t SamplesToOutput)
 	for (int32_t i = 0; i < SamplesTodo; i++)
 	{
 		// left channel - high-pass TPDF dither
-		fPrng = (float)Random32() * (float)(1.0 / (UINT32_MAX+1.0)); // -0.5f .. 0.5f
+		fPrng = GetRPDFNoise();
 		fOut = fMixBuffer[MixTransferOffset++] * MixGain;
-		fOut += fPrng - fPrngStateL;
-		fPrngStateL = fPrng;
+		fOut += fPrng - fLastPrngL; // add dither (-1.0f .. 1.0f)
+		fLastPrngL = fPrng;
 		out32 = (int32_t)roundf(fOut);
 		*AudioOut16++ = (int16_t)CLAMP(out32, INT16_MIN, INT16_MAX);
 
 		// right channel - high-pass TPDF dither
-		fPrng = (float)Random32() * (float)(1.0 / (UINT32_MAX+1.0)); // -0.5f .. 0.5f
+		fPrng = GetRPDFNoise();
 		fOut = fMixBuffer[MixTransferOffset++] * MixGain;
-		fOut += fPrng - fPrngStateR;
-		fPrngStateR = fPrng;
+		fOut += fPrng - fLastPrngR; // add dither (-1.0f .. 1.0f)
+		fLastPrngR = fPrng;
 		out32 = (int32_t)roundf(fOut);
 		*AudioOut16++ = (int16_t)CLAMP(out32, INT16_MIN, INT16_MAX);
 	}
