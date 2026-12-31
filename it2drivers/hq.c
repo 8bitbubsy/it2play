@@ -32,11 +32,13 @@
 #define BPM_FRAC_SCALE (1UL << BPM_FRAC_BITS)
 #define BPM_FRAC_MASK (BPM_FRAC_SCALE-1)
 
+#define INITIAL_NOISE_SEED 0x12345000
+
 static uint16_t MixVolume;
 static int32_t RealBytesToMix, BytesToMix, MixTransferRemaining, MixTransferOffset, FreqMulVal;
-static uint32_t BytesToMixFractional, CurrentFractional, RandSeed;
+static uint32_t BytesToMixFractional, CurrentFractional, NoiseSeed = INITIAL_NOISE_SEED;
 static uint32_t SamplesPerTickInt[(MAX_BPM-MIN_BPM)+1], SamplesPerTickFrac[(MAX_BPM-MIN_BPM)+1];
-static float MixGain = 32768.0f, *fMixBuffer, fLastClickRemovalLeft, fLastClickRemovalRight, fLastPrngL, fLastPrngR;
+static float MixGain = 32768.0f, *fMixBuffer, fLastClickRemovalLeft, fLastClickRemovalRight, fPrevNoiseL, fPrevNoiseR;
 
 void setHQDriverMixGain(void)
 {
@@ -532,43 +534,43 @@ static void HQ_ResetMixer(void)
 	MixTransferRemaining = 0;
 	MixTransferOffset = 0;
 	CurrentFractional = 0;
-	RandSeed = 0x12345000;
+	NoiseSeed = INITIAL_NOISE_SEED;
 	fLastClickRemovalLeft = fLastClickRemovalRight = 0.0f;
-	fLastPrngL = fLastPrngR = 0.0f;
+	fPrevNoiseL = fPrevNoiseR = 0.0f;
 }
 
 static inline float GetRPDFNoise(void) // -0.5f .. 0.5f
 {
 	// LCG 32-bit random
-	RandSeed *= 134775813;
-	RandSeed++;
+	NoiseSeed *= 134775813;
+	NoiseSeed++;
 
-	return (float)(int32_t)RandSeed * (float)(1.0 / (UINT32_MAX+1.0));
+	return (float)(int32_t)NoiseSeed * (float)(1.0 / (UINT32_MAX+1.0));
 }
 
 static int32_t HQ_PostMix(int16_t *AudioOut16, int32_t SamplesToOutput)
 {
-	int32_t out32;
-	float fOut, fPrng;
+	int32_t Out16;
+	float fOut, fNoise;
 
 	int32_t SamplesTodo = (SamplesToOutput == 0) ? RealBytesToMix : SamplesToOutput;
 	for (int32_t i = 0; i < SamplesTodo; i++)
 	{
 		// left channel - high-pass TPDF dither
-		fPrng = GetRPDFNoise();
+		fNoise = GetRPDFNoise();
 		fOut = fMixBuffer[MixTransferOffset++] * MixGain;
-		fOut += fPrng - fLastPrngL; // add dither (-1.0f .. 1.0f)
-		fLastPrngL = fPrng;
-		out32 = (int32_t)roundf(fOut);
-		*AudioOut16++ = (int16_t)CLAMP(out32, INT16_MIN, INT16_MAX);
+		fOut += fNoise - fPrevNoiseL; // add dither (-1.0f .. 1.0f)
+		fPrevNoiseL = fNoise;
+		Out16 = (int32_t)roundf(fOut);
+		*AudioOut16++ = (int16_t)CLAMP(Out16, INT16_MIN, INT16_MAX);
 
 		// right channel - high-pass TPDF dither
-		fPrng = GetRPDFNoise();
+		fNoise = GetRPDFNoise();
 		fOut = fMixBuffer[MixTransferOffset++] * MixGain;
-		fOut += fPrng - fLastPrngR; // add dither (-1.0f .. 1.0f)
-		fLastPrngR = fPrng;
-		out32 = (int32_t)roundf(fOut);
-		*AudioOut16++ = (int16_t)CLAMP(out32, INT16_MIN, INT16_MAX);
+		fOut += fNoise - fPrevNoiseR; // add dither (-1.0f .. 1.0f)
+		fPrevNoiseR = fNoise;
+		Out16 = (int32_t)roundf(fOut);
+		*AudioOut16++ = (int16_t)CLAMP(Out16, INT16_MIN, INT16_MAX);
 	}
 
 	return SamplesTodo;
