@@ -143,9 +143,9 @@ static inline double sinc(double x, double cutoff)
 
 static bool CreateWindowedSincKernel(void)
 {
-	double dTapBuffer[SINC_WIDTH];
+	double tapBuffer[SINC_WIDTH];
 
-	Driver.fSincLUT = (float *)malloc((SINC_PHASES+1) * SINC_WIDTH * sizeof (float));
+	Driver.fSincLUT = (float *)malloc(SINC_PHASES * SINC_WIDTH * sizeof (float));
 	if (Driver.fSincLUT == NULL)
 		return false;
 
@@ -155,28 +155,28 @@ static bool CreateWindowedSincKernel(void)
 #define CENTER_TAP ((SINC_WIDTH / 2) - 1)
 
 	float *fLUTPtr = Driver.fSincLUT;
-	for (int32_t phase = 0; phase <= SINC_PHASES; phase++) // <= for rounded phase look-up guard (+1 phase)
+	for (int32_t i = 0; i < SINC_PHASES; i++)
 	{
-		const double dPhase = phase * (1.0 / SINC_PHASES);
+		const double phase = i * (1.0 / SINC_PHASES);
 
-		double dTapSum = 0.0;
-		for (int32_t tap = 0; tap < SINC_WIDTH; tap++)
+		double tapSum = 0.0;
+		for (int32_t j = 0; j < SINC_WIDTH; j++)
 		{
-			const double x = (tap - CENTER_TAP) - dPhase;
+			const double x = (j - CENTER_TAP) - phase;
 
 			// Kaiser-Bessel window
 			const double n = x * KAISER_XMUL;
-			const double dWindow = besselI0(SINC_KAISER_BETA * sqrt(fmax(0.0, 1.0 - n * n))) * besselI0BetaMul;
+			const double window = (fabs(n) < 1.0) ? (besselI0(SINC_KAISER_BETA * sqrt(1.0 - n * n)) * besselI0BetaMul) : 0.0;
 
-			const double dWSinc = sinc(x, SINC_CUTOFF) * dWindow;
-			dTapBuffer[tap] = dWSinc;
-			dTapSum += dWSinc;
+			const double wsinc = sinc(x, SINC_CUTOFF) * window;
+			tapBuffer[j] = wsinc;
+			tapSum += wsinc;
 		}
 
 		// normalize for unity gain before storing taps
-		const double dTapScale = 1.0 / dTapSum;
-		for (int32_t tap = 0; tap < SINC_WIDTH; tap++)
-			*fLUTPtr++ = (float)(dTapBuffer[tap] * dTapScale);
+		const double tapScale = 1.0 / tapSum;
+		for (int32_t j = 0; j < SINC_WIDTH; j++)
+			*fLUTPtr++ = (float)(tapBuffer[j] * tapScale);
 	}
 
 	return true;

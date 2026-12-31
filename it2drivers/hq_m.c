@@ -57,8 +57,7 @@ static void MixFilteredSurround16BitStereo(slaveChn_t *sc, float *fMixBufPtr, in
 	sc->fOldSamples[2] = fSampleR;
 
 #define GetSincLUTPointer \
-	/* Rounded phase look-up. LUT has one extra phase for this. */ \
-	t = (float *)Driver.fSincLUT + (((((uint32_t)sc->Frac64 >> (SINC_FSHIFT-1))+1)>>1) << SINC_WIDTH_BITS);
+	t = (float *)Driver.fSincLUT + (((uint32_t)sc->Frac64 >> SINC_FSHIFT) << SINC_WIDTH_BITS);
 
 #define Get8BitWaveForm \
 	GetSincLUTPointer \
