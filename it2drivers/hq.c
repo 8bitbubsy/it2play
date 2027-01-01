@@ -23,22 +23,31 @@
 #include "hq_fixsample.h"
 #include "zerovol.h"
 
-// Higher is better. 14 is max for audio output rates of >=32kHz.
-#define FREQ_MUL_EXTRA_BITS 14
-
 #define CLAMP(x, low, high) (((x) > (high)) ? (high) : (((x) < (low)) ? (low) : (x)))
 
-#define BPM_FRAC_BITS 31 /* one free bit needed for overflow test */
-#define BPM_FRAC_SCALE (1UL << BPM_FRAC_BITS)
+// more bits makes little sense here
+#define BPM_FRAC_BITS 56
+#define BPM_FRAC_SCALE (1ULL << BPM_FRAC_BITS)
 #define BPM_FRAC_MASK (BPM_FRAC_SCALE-1)
 
 #define INITIAL_NOISE_SEED 0x12345000
 
 static uint16_t MixVolume;
-static int32_t RealBytesToMix, BytesToMix, MixTransferRemaining, MixTransferOffset, FreqMulVal;
-static uint32_t BytesToMixFractional, CurrentFractional, NoiseSeed = INITIAL_NOISE_SEED;
-static uint32_t SamplesPerTickInt[(MAX_BPM-MIN_BPM)+1], SamplesPerTickFrac[(MAX_BPM-MIN_BPM)+1];
+static int32_t RealBytesToMix, BytesToMix, MixTransferRemaining, MixTransferOffset;
+static uint32_t NoiseSeed = INITIAL_NOISE_SEED;
+static uint32_t SamplesPerTickInt[(MAX_BPM-MIN_BPM)+1];
+static uint64_t SamplesPerTickFrac[(MAX_BPM-MIN_BPM)+1], BytesToMixFractional, CurrentFractional;
 static float MixGain = 32768.0f, *fMixBuffer, fLastClickRemovalLeft, fLastClickRemovalRight, fPrevNoiseL, fPrevNoiseR;
+static double dVoiceHz2MixDelta;
+
+// table from OpenMPT, with normalization edit
+static const float PreAmpTable[16] =
+{
+	64.0f/0x60, 64.0f/0x60, 64.0f/0x60, 64.0f/0x70, // 0-7
+	64.0f/0x80, 64.0f/0x88, 64.0f/0x90, 64.0f/0x98, // 8-15
+	64.0f/0xA0, 64.0f/0xA4, 64.0f/0xA8, 64.0f/0xAC, // 16-23
+	64.0f/0xB0, 64.0f/0xB4, 64.0f/0xB8, 64.0f/0xBC  // 24-31
+};
 
 void setHQDriverMixGain(void)
 {
@@ -47,16 +56,6 @@ void setHQDriverMixGain(void)
 	/* We need to change the mixing gain if the module came from
 	** ModPlug Tracker.
 	*/
-
-	// table from OpenMPT, with normalization edit
-	static const float PreAmpTable[16] =
-	{
-		64.0f/0x60, 64.0f/0x60, 64.0f/0x60, 64.0f/0x70, // 0-7
-		64.0f/0x80, 64.0f/0x88, 64.0f/0x90, 64.0f/0x98, // 8-15
-		64.0f/0xA0, 64.0f/0xA4, 64.0f/0xA8, 64.0f/0xAC, // 16-23
-		64.0f/0xB0, 64.0f/0xB4, 64.0f/0xB8, 64.0f/0xBC  // 24-31
-	};
-
 	if ((Song.Header.Cwtv == 0x0214 && Song.Header.Cmwt == 0x0202) ||
 		(Song.Header.Cwtv == 0x0217 && Song.Header.Cmwt == 0x0200))
 	{
@@ -125,7 +124,7 @@ static inline double besselI0(double z)
 		s += ds;
 		d += 2.0;
 	}
-	while (ds > s*(1E-11));
+	while (ds > s*(1E-15));
 
 	return s;
 }
@@ -151,7 +150,7 @@ static bool CreateWindowedSincKernel(void)
 	if (Driver.fSincLUT == NULL)
 		return false;
 
-	const double besselI0BetaMul = 1.0 / besselI0(SINC_KAISER_BETA);
+	const double besselI0Beta = besselI0(SINC_KAISER_BETA);
 
 #define KAISER_XMUL (1.0 / (SINC_WIDTH / 2))
 #define CENTER_TAP ((SINC_WIDTH / 2) - 1)
@@ -168,7 +167,7 @@ static bool CreateWindowedSincKernel(void)
 
 			// Kaiser-Bessel window
 			const double n = x * KAISER_XMUL;
-			const double window = (fabs(n) < 1.0) ? (besselI0(SINC_KAISER_BETA * sqrt(1.0 - n * n)) * besselI0BetaMul) : 0.0;
+			const double window = (fabs(n) < 1.0) ? (besselI0(SINC_KAISER_BETA * sqrt(1.0 - n * n)) / besselI0Beta) : 0.0;
 
 			const double wsinc = sinc(x, SINC_CUTOFF) * window;
 			tapBuffer[j] = wsinc;
@@ -176,9 +175,8 @@ static bool CreateWindowedSincKernel(void)
 		}
 
 		// normalize for unity gain before storing taps
-		const double tapScale = 1.0 / tapSum;
 		for (int32_t j = 0; j < SINC_WIDTH; j++)
-			*fLUTPtr++ = (float)(tapBuffer[j] * tapScale);
+			*fLUTPtr++ = (float)(tapBuffer[j] / tapSum);
 	}
 
 	return true;
@@ -237,7 +235,7 @@ static void HQ_MixSamples(void)
 			}
 
 			// mixer delta (32.32fp)
-			sc->Delta64 = ((int64_t)sc->Frequency * FreqMulVal) >> FREQ_MUL_EXTRA_BITS;
+			sc->Delta64 = (int64_t)(sc->Frequency * dVoiceHz2MixDelta);
 		}
 
 		if (sc->Flags & SF_NEW_NOTE)
@@ -293,16 +291,16 @@ static void HQ_MixSamples(void)
 				const int32_t Vol = sc->FinalVol32768 * MixVolume;
 				if (!(Song.Header.Flags & ITF_STEREO)) // mono?
 				{
-					sc->fLeftVolume = sc->fRightVolume = Vol * (1.0f / (32768.0f * 128.0f));
+					sc->fLeftVolume = sc->fRightVolume = Vol * (float)(1.0 / (32768.0 * 128.0));
 				}
 				else if (sc->FinalPan == PAN_SURROUND)
 				{
-					sc->fLeftVolume = sc->fRightVolume = Vol * (0.5f / (32768.0f * 128.0f));
+					sc->fLeftVolume = sc->fRightVolume = Vol * (float)(0.5 / (32768.0 * 128.0));
 				}
 				else // normal (panned)
 				{
-					sc->fLeftVolume  = ((int32_t)(64-sc->FinalPan) * Vol) * (1.0f / (64.0f * 32768.0f * 128.0f));
-					sc->fRightVolume = ((int32_t)(   sc->FinalPan) * Vol) * (1.0f / (64.0f * 32768.0f * 128.0f));
+					sc->fLeftVolume  = ((int32_t)(64-sc->FinalPan) * Vol) * (float)(1.0 / (64.0 * 32768.0 * 128.0));
+					sc->fRightVolume = ((int32_t)(   sc->FinalPan) * Vol) * (float)(1.0 / (64.0 * 32768.0 * 128.0));
 				}
 			}
 		}
@@ -315,7 +313,7 @@ static void HQ_MixSamples(void)
 		const bool FilterActive = (sc->fFilterb > 0.0f) || (sc->fFilterc > 0.0f);
 
 		if (sc->fLeftVolume == 0.0f && sc->fRightVolume == 0.0f &&
-			sc->fOldLeftVolume <= 0.000001f && sc->fOldRightVolume <= 0.000001f &&
+			sc->fOldLeftVolume <= 1E-6f && sc->fOldRightVolume <= 1E-6f &&
 			!FilterActive)
 		{
 			// use position update routine (zero voice volume and no filter)
@@ -626,10 +624,9 @@ static void HQ_CloseDriver(void)
 
 bool HQ_InitDriver(int32_t mixingFrequency)
 {
-	// 32769Hz is absolute lowest (for FreqMulVal to fit in INT32_MAX)
-	mixingFrequency = CLAMP(mixingFrequency, 32769, 768000);
+	mixingFrequency = CLAMP(mixingFrequency, 8000, 768000);
 
-	FreqMulVal = (int32_t)round((double)(1ULL << (32+FREQ_MUL_EXTRA_BITS)) / mixingFrequency);
+	dVoiceHz2MixDelta = (double)(1ULL << 32) / mixingFrequency;
 
 	const int32_t maxSamplesToMix = (int32_t)ceil((mixingFrequency * 2.5) / MIN_BPM) + 1;
 	fMixBuffer = (float *)malloc(maxSamplesToMix * 2 * sizeof (float));
@@ -646,11 +643,11 @@ bool HQ_InitDriver(int32_t mixingFrequency)
 	for (int32_t bpm = MIN_BPM; bpm <= MAX_BPM; bpm++)
 	{
 		const double dSamplesPerTick = dMixFreq25 / bpm;
-		const uint64_t samplesPerTickFp = (uint64_t)((dSamplesPerTick * BPM_FRAC_SCALE) + 0.5); // rounded
+		double dSamplesPerTickInt, dSamplesPerTickFrac = modf(dSamplesPerTick, &dSamplesPerTickInt);
 
 		const uint32_t i = bpm - MIN_BPM;
-		SamplesPerTickInt[i] = (uint32_t)(samplesPerTickFp >> BPM_FRAC_BITS);
-		SamplesPerTickFrac[i] = (uint32_t)(samplesPerTickFp & BPM_FRAC_MASK);
+		SamplesPerTickInt[i] = (uint32_t)dSamplesPerTickInt;
+		SamplesPerTickFrac[i] = (uint64_t)(dSamplesPerTickFrac * BPM_FRAC_SCALE);
 	}
 
 	// setup driver functions
